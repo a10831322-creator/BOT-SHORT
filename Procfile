@@ -1,1 +1,1 @@
-worker: python bot_short.py
+worker: python main.py

@@ -10,6 +10,11 @@ Avisa por Telegram cuando el precio vuelve por primera vez a la línea de atrapa
 
 Para el chat ID: escribe un mensaje a tu bot y abre `https://api.telegram.org/bot<TOKEN>/getUpdates`.
 
+## Importante (Railway)
+Desde el 1-12-2026 Railway **ignora `railway.json`**. El comando de arranque se pone en
+Settings -> Deploy -> Custom Start Command: `python main.py`.
+Revisa ahí también la política de reinicio.
+
 ## Backtest (en tu ordenador)
     pip install -r requirements.txt
     python lineas.py short --top 20 --days 10

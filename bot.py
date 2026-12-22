@@ -8,12 +8,13 @@ from strategy import Cfg, TF_MS, env, btc_trend, find_signals, outcome
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("bot")
-TOKEN, CHAT = os.getenv("TELEGRAM_TOKEN", ""), os.getenv("TELEGRAM_CHAT_ID", "")
+TOKEN, CHAT = os.getenv("TELEGRAM_TOKEN", "").strip(), os.getenv("TELEGRAM_CHAT_ID", "").strip()
+DATA_DIR = Path(os.getenv("DATA_DIR") or os.getenv("RAILWAY_VOLUME_MOUNT_PATH") or ".")
 TF = env("TIMEFRAME", "15m")
 MIN_VOL = env("MIN_VOLUME_USDT", 2_000_000.0)
 RISK = env("RISK_USDT", 10.0)
 MAX_DRIFT_R = env("MAX_DRIFT_R", 0.25)   # no avisar si el precio ya se escapó
-STATE = Path(env("DATA_DIR", ".")) / "state.json"
+STATE = DATA_DIR / "state.json"
 cfg = Cfg()
 
 def load():

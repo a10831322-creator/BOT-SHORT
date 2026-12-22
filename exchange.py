@@ -18,15 +18,25 @@ def _get(path, params=None):
             _next = time.time() + 0.125
         try:
             r = requests.get(BASE + path, params=params, timeout=15)
+            if r.status_code == 429:
+                _cooldown(10)
             r.raise_for_status()
             j = r.json()
             if j.get("code") == 0:
                 return j.get("data") or []
             err = f'{j.get("code")} {j.get("msg")}'
+            if j.get("code") == 100410:          # límite de peticiones: frenan todos los hilos
+                _cooldown(10)
         except (requests.RequestException, ValueError) as e:
             err = str(e)
-        time.sleep(2 ** attempt)
+        if attempt < 3:
+            time.sleep(2 ** attempt)
     raise RuntimeError(f"BingX {path}: {err}")
+
+def _cooldown(seconds):
+    global _next
+    with _lock:
+        _next = max(_next, time.time() + seconds)
 
 def is_crypto(symbol):
     return not symbol.startswith(NO_CRYPTO)
@@ -46,7 +56,7 @@ def klines(symbol, tf, total=1000):
     """Últimas `total` velas CERRADAS, de antigua a reciente."""
     rows, end = {}, None
     while len(rows) < total:
-        p = {"symbol": symbol, "interval": tf, "limit": min(1000, total - len(rows) + 1)}
+        p = {"symbol": symbol, "interval": tf, "limit": min(1440, total - len(rows) + 2)}
         if end:
             p["endTime"] = end
         data = _get("/openApi/swap/v3/quote/klines", p)
