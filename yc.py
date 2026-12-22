@@ -101,35 +101,54 @@ def settle(st):
         if res:
             close(st, sym, res[1] * s, res[2])
 
+candles = {}      # {par: últimas 600 velas}; tras el primer escaneo solo se piden las nuevas
+
+def recent(sym):
+    old = candles.get(sym)
+    missing = int((time.time() * 1000 - old[-1][0]) // STEP) if old else 600
+    if missing >= 600:
+        rows = exchange.klines(sym, TF, 600)
+    else:
+        merged = {k[0]: k for k in old}
+        merged.update((k[0], k) for k in exchange.klines(sym, TF, missing + 2))
+        rows = [merged[t] for t in sorted(merged)][-600:]
+    if rows:
+        candles[sym] = rows
+    return rows
+
 def scan_one(sym, s):
     try:
-        c = exchange.klines(sym, TF, 600)
+        c = recent(sym)
         if not c or time.time() * 1000 - c[-1][0] > 2 * STEP:
             return None
         found = signals(c, s)
         if found and found[-1][0] == len(c) - 1:
-            return sym, c[-1][0], found[-1][1]
+            return sym, c[-1][0], found[-1][1], c[-1][4]
     except Exception as e:
         bot.log.warning("%s: %s", sym, e)
     return None
 
-def cycle(st, s):
-    settle(st)
-    now = int(time.time() * 1000)
-    if not in_session(now) or st.get("stop_day") == now // DAY:
-        return
+def scan_all(s):
+    """Corre en segundo plano: no toca el estado ni envía mensajes."""
+    start = time.time()
     syms = exchange.symbols(MIN_VOL)
     with ThreadPoolExecutor(lineas.WORKERS) as pool:
         found = [x for x in pool.map(lambda x: scan_one(x, s), syms) if x]
-    for sym, t, sl in found:
+    return len(syms), found, time.time() - start
+
+def enter(st, s, found):
+    now = int(time.time() * 1000)
+    if st.get("stop_day") == now // DAY:
+        return
+    for sym, t, sl, ref in found:
         if len(st["open"]) >= MAX_OPEN:
             break
         if sym in st["open"] or st["seen"].get(sym) == t:
             continue
         try:
             rate = float(exchange._get("/openApi/swap/v2/quote/premiumIndex", {"symbol": sym})["lastFundingRate"])
-            price, ref = exchange.price(sym), exchange.klines(sym, TF, 1)[-1][4]
-        except (RuntimeError, KeyError, TypeError, ValueError, IndexError) as e:
+            price = exchange.price(sym)
+        except (RuntimeError, KeyError, TypeError, ValueError) as e:
             bot.log.warning("%s: %s", sym, e)
             continue
         p = plan(price, sl, s)
@@ -143,8 +162,6 @@ def cycle(st, s):
             st["open"][sym] = {"side": s, "entry": price, "sl": sl, "tp": tp, "t": now - now % STEP + STEP}
             st["seen"][sym] = t
             bot.save(st)
-    bot.log.info("Escaneados %d | patrones %d | abiertas %d", len(syms), len(found), len(st["open"]))
-
 def watch(st, s):
     if not st["open"]:
         return
@@ -169,13 +186,22 @@ def live(side):
     bot.STATE = bot.DATA_DIR / f"state_yc_{side}.json"
     bot.cfg.mode, bot.cfg.max_side, bot.TF = f"YC {side}", MAX_OPEN, TF
     st, done = bot.load(), 0
+    background, job = ThreadPoolExecutor(1), None    # el escaneo no frena SL/TP ni comandos
     bot.send(f"🤖 Bot YC {side.upper()} iniciado. Señales {HOURS} h UTC. Comandos: /stats /abiertas /ping")
     while True:
         try:
             bar = int((time.time() * 1000 - 3000) // STEP)
-            if bar != done:
-                cycle(st, s)
+            if bar != done and job is None:
+                settle(st)
+                if in_session(time.time() * 1000):
+                    job = background.submit(scan_all, s)
                 done = bar
+            if job and job.done():
+                finished, job = job, None
+                total, found, secs = finished.result()
+                enter(st, s, found)
+                bot.log.info("Escaneados %d en %.0f s | patrones %d | abiertas %d",
+                             total, secs, len(found), len(st["open"]))
             watch(st, s)
             bot.commands(st)
             bot.save(st)
