@@ -14,7 +14,7 @@ LOOK = env("YC_LOOKBACK", 48)                 # velas del máximo a romper (4 h)
 VOL = env("YC_VOL", 2.0)                      # volumen de la ruptura / media de 20
 MIN_VOL = env("YC_MIN_VOLUME", 0.0)          # volumen 24 h en USDT; 0 = todas las cripto
 FUND_LONG = env("YC_FUNDING_LONG", 0.00005)   # largo: funding <= 0,005 %
-FUND_SHORT = env("YC_FUNDING_SHORT", 0.0003)  # corto: funding >= 0,03 %
+FUND_SHORT = env("YC_FUNDING_SHORT", 0.0001)  # corto: funding >= 0,01 %
 RR = env("YC_RR", 2.0)
 MAX_OPEN = env("YC_MAX_OPEN", 3)
 MAX_LOSSES = env("YC_MAX_LOSSES", 2)          # pérdidas seguidas en el día y para
@@ -128,12 +128,25 @@ def scan_one(sym, s):
         bot.log.warning("%s: %s", sym, e)
     return None
 
+def candidates(syms, s):
+    """Con una sola petición descarta las monedas que no pueden dar señal por su cambio en 24 h."""
+    low, high = (0.03, 0.35) if s == 1 else (0.07, float("inf"))   # con margen sobre la regla
+    try:
+        change = {x["symbol"]: float(str(x["priceChangePercent"]).rstrip("%")) / 100
+                  for x in exchange._get("/openApi/swap/v2/quote/ticker")}
+    except (RuntimeError, KeyError, TypeError, ValueError) as e:
+        bot.log.warning("Sin cambio 24 h, se escanean todas: %s", e)
+        return syms
+    return [x for x in syms if low <= change.get(x, 0) <= high]
+
 def scan_all(s):
     """Corre en segundo plano: no toca el estado ni envía mensajes."""
     start = time.time()
     syms = exchange.symbols(MIN_VOL)
     with ThreadPoolExecutor(lineas.WORKERS) as pool:
-        found = [x for x in pool.map(lambda x: scan_one(x, s), syms) if x]
+        picked = candidates(syms, s)
+        found = [x for x in pool.map(lambda x: scan_one(x, s), picked) if x]
+    bot.log.info("De %d monedas, %d cumplen el cambio en 24 h", len(syms), len(picked))
     return len(syms), found, time.time() - start
 
 def enter(st, s, found):
@@ -152,7 +165,11 @@ def enter(st, s, found):
             bot.log.warning("%s: %s", sym, e)
             continue
         p = plan(price, sl, s)
-        if not funding_ok(rate, s) or not p or (price - ref) * s / p[1] > bot.MAX_DRIFT_R:
+        why = ("funding %+.4f%%" % (rate * 100) if not funding_ok(rate, s)
+               else "SL ya pasado o demasiado cerca para los costes" if not p
+               else "el precio ya se escapó" if (price - ref) * s / p[1] > bot.MAX_DRIFT_R else None)
+        if why:
+            bot.log.info("%s descartada: %s", sym, why)
             continue
         tp, risk = p
         size = bot.RISK / (risk / price + cfg.cost / 100)
