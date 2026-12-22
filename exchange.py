@@ -1,8 +1,9 @@
 """Datos públicos de BingX (perpetuos USDT-M). No necesita API key."""
-import threading, time
+import logging, threading, time
 import requests
 from strategy import TF_MS
 
+log = logging.getLogger("bot")
 BASE = "https://open-api.bingx.com"
 # BingX TradFi: acciones (NCSK), índices (NCSI), materias primas (NCCO) y divisas (NCFX)
 NO_CRYPTO = ("NCSK", "NCSI", "NCCO", "NCFX")
@@ -47,10 +48,20 @@ def price(symbol):
 
 def symbols(min_volume):
     """Pares cripto USDT activos, ordenados por volumen de 24 h."""
-    active = {x["symbol"] for x in _get("/openApi/swap/v2/quote/contracts")
-              if x["symbol"].endswith("-USDT") and is_crypto(x["symbol"]) and str(x.get("status", 1)) == "1"}
+    def usable(sym):
+        return sym.endswith("-USDT") and is_crypto(sym)
+    contracts = _get("/openApi/swap/v2/quote/contracts")
     vols = {x["symbol"]: float(x.get("quoteVolume") or 0) for x in _get("/openApi/swap/v2/quote/ticker")}
-    return sorted((s for s in active if vols.get(s, 0) >= min_volume), key=lambda s: -vols.get(s, 0))
+    active = {x["symbol"] for x in contracts if usable(x["symbol"]) and str(x.get("status", 1)) == "1"}
+    if not active:                    # BingX no marca ninguno activo: se filtra solo por volumen
+        active = {sym for sym in vols if usable(sym)}
+    found = sorted((s for s in active if vols.get(s, 0) >= min_volume), key=lambda s: -vols[s])
+    if not found:
+        log.warning("0 pares: contratos %d | con volumen %d | activos %d | mayor volumen %.0f | mínimo %.0f | "
+                    "estados %s", len(contracts), len(vols), len(active),
+                    max((vols.get(s, 0) for s in active), default=0), min_volume,
+                    sorted({str(x.get("status")) for x in contracts})[:8])
+    return found
 
 def klines(symbol, tf, total=1000):
     """Últimas `total` velas CERRADAS, de antigua a reciente."""
