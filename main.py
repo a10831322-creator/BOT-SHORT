@@ -1,4 +1,4 @@
-"""Arranque en Railway: bot SHORT de línea."""
-import lineas
+"""Arranque: bot YC SHORT."""
+import yc
 
-lineas.live("short")
+yc.live("short")
