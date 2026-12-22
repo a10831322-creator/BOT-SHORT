@@ -10,6 +10,9 @@ from strategy import Cfg, TF_MS, env
 DAY = 86_400_000
 TF = env("LINE_TF", "1m")
 TOP = env("MAX_SYMBOLS", 40)
+if TOP <= 0:                     # 0 o negativo dejaba el escaneo vacío
+    bot.log.warning("MAX_SYMBOLS=%d no es válido; se usa 40", TOP)
+    TOP = 40
 NEAR = env("NEAR_ATR", 0.3)     # aviso previo para poner la orden límite
 cfg = Cfg()
 
