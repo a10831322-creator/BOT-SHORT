@@ -8,11 +8,9 @@ import bot, exchange
 from strategy import Cfg, TF_MS, env
 
 DAY = 86_400_000
-TF = env("LINE_TF", "1m")
-TOP = env("MAX_SYMBOLS", 40)
-if TOP <= 0:                     # 0 o negativo dejaba el escaneo vacío
-    bot.log.warning("MAX_SYMBOLS=%d no es válido; se usa 40", TOP)
-    TOP = 40
+TF = env("LINE_TF", "5m")
+TOP = max(0, env("MAX_SYMBOLS", 0))     # 0 = todas
+WORKERS = env("WORKERS", 20)
 NEAR = env("NEAR_ATR", 0.3)     # aviso previo para poner la orden límite
 cfg = Cfg()
 
@@ -108,6 +106,20 @@ def simulate(z, after, first_open):
 
 # ─────────── En vivo ───────────
 cache = {}
+candles = {}      # {par: últimas 1000 velas}; después solo se piden las nuevas
+
+def recent(sym):
+    old, step = candles.get(sym), TF_MS[TF]
+    missing = int((time.time() * 1000 - old[-1][0]) // step) if old else 1000
+    if missing >= 1000:
+        rows = exchange.klines(sym, TF, 1000)
+    else:
+        rows = dict((k[0], k) for k in old)
+        rows.update((k[0], k) for k in exchange.klines(sym, TF, missing + 2))
+        rows = [rows[t] for t in sorted(rows)][-1000:]
+    if rows:
+        candles[sym] = rows
+    return rows
 
 def scan(sym, s):
     try:
@@ -119,7 +131,7 @@ def scan(sym, s):
                 cache[sym] = (day, lv)
         else:
             lv = hit[1]
-        zones, _, touched = run(exchange.klines(sym, TF, 1000), *lv, s)
+        zones, _, touched = run(recent(sym), *lv, s)
         return sym, zones, touched
     except Exception as e:
         bot.log.warning("%s: %s", sym, e)
@@ -206,7 +218,15 @@ def watch(st, zones, touched, prices, s):
                 if bot.send(f"⏳ Prepara orden LÍMITE {side}\n{text}"):
                     st["seen"][key] = "avisada"
                     bot.save(st)
-    st["seen"] = dict(list(st["seen"].items())[-2000:])
+    st["seen"] = dict(list(st["seen"].items())[-5000:])
+
+def scan_all(s):
+    start = time.time()
+    syms = exchange.symbols(bot.MIN_VOL)
+    syms = syms[:TOP] if TOP else syms
+    with ThreadPoolExecutor(WORKERS) as pool:
+        found = list(pool.map(lambda x: scan(x, s), syms))
+    return found, time.time() - start
 
 def live(side):
     s = 1 if side == "long" else -1
@@ -219,20 +239,21 @@ def live(side):
     st, zones, done = bot.load(), {}, 0
     bot.log.info("Bot %s iniciado (%s), estado en %s", side.upper(), TF, bot.STATE)
     bot.send(f"🤖 Bot {side.upper()} iniciado ({TF})")
+    background, job = ThreadPoolExecutor(1), None    # el escaneo no frena la vigilancia de precios
     while True:
         try:
             bar, touched = int((time.time() * 1000 - 3000) // TF_MS[TF]), {}
-            if bar != done:
+            if bar != done and job is None:
                 settle(st)
-                syms = exchange.symbols(bot.MIN_VOL)[:TOP]
-                with ThreadPoolExecutor(8) as pool:
-                    found = list(pool.map(lambda x: scan(x, s), syms))
+                job, done = background.submit(scan_all, s), bar
+            if job and job.done():
+                finished, job = job, None
+                found, secs = finished.result()
                 zones = {sym: z for sym, z, _ in found}
                 touched = {sym: t for sym, _, t in found}
-                done = bar
                 ready = sum(z["armed"] and valid(z, z["atr"]) for zs in zones.values() for z in zs)
-                bot.log.info("Escaneados %d | líneas %d | operables %d | abiertas %d", len(syms),
-                             sum(map(len, zones.values())), ready, len(st["open"]))
+                bot.log.info("Escaneados %d en %.0f s | líneas %d | operables %d | abiertas %d", len(found),
+                             secs, sum(map(len, zones.values())), ready, len(st["open"]))
             watch(st, zones, touched, exchange.prices(), s)
             bot.commands(st)
             bot.save(st)

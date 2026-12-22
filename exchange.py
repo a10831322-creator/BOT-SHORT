@@ -1,5 +1,5 @@
 """Datos públicos de BingX (perpetuos USDT-M). No necesita API key."""
-import logging, threading, time
+import logging, os, threading, time
 import requests
 from strategy import TF_MS
 
@@ -8,17 +8,21 @@ BASE = "https://open-api.bingx.com"
 # BingX TradFi: acciones (NCSK), índices (NCSI), materias primas (NCCO) y divisas (NCFX)
 NO_CRYPTO = ("NCSK", "NCSI", "NCCO", "NCFX")
 _lock, _next = threading.Lock(), 0.0
+# BingX: 500 peticiones / 10 s por IP (datos de mercado). 30/s deja margen.
+GAP = 1 / min(45.0, max(1.0, float(os.getenv("REQ_PER_SEC", "30"))))
+_session = requests.Session()           # reutiliza conexiones: mucho más rápido
+_session.mount("https://", requests.adapters.HTTPAdapter(pool_maxsize=32))
 
 def _get(path, params=None):
     global _next
     for attempt in range(4):
-        with _lock:                      # máx. ~8 peticiones por segundo
+        with _lock:                      # máx. REQ_PER_SEC peticiones por segundo
             wait = _next - time.time()
             if wait > 0:
                 time.sleep(wait)
-            _next = time.time() + 0.125
+            _next = time.time() + GAP
         try:
-            r = requests.get(BASE + path, params=params, timeout=15)
+            r = _session.get(BASE + path, params=params, timeout=15)
             if r.status_code == 429:
                 _cooldown(10)
             r.raise_for_status()
