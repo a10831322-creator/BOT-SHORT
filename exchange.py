@@ -9,7 +9,7 @@ BASE = "https://open-api.bingx.com"
 NO_CRYPTO = ("NCSK", "NCSI", "NCCO", "NCFX")
 _lock, _next = threading.Lock(), 0.0
 # BingX: 500 peticiones / 10 s por IP (datos de mercado). 30/s deja margen.
-GAP = 1 / min(45.0, max(1.0, float(os.getenv("REQ_PER_SEC", "30"))))
+GAP = 1 / min(45.0, max(1.0, float(os.getenv("REQ_PER_SEC", "10"))))
 _session = requests.Session()           # reutiliza conexiones: mucho más rápido
 _session.mount("https://", requests.adapters.HTTPAdapter(pool_maxsize=32))
 

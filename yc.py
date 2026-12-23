@@ -20,6 +20,7 @@ MAX_OPEN = env("YC_MAX_OPEN", 3)
 MAX_LOSSES = env("YC_MAX_LOSSES", 2)          # pérdidas seguidas en el día y para
 HOURS = env("YC_HOURS", "7-17")               # horas UTC con señales nuevas
 WEEKENDS = env("YC_WEEKENDS", 0)
+COOLDOWN = env("YC_COOLDOWN_MIN", 60) * 60_000   # espera por moneda tras cerrar
 cfg = lineas.cfg
 lineas.TF = TF
 
@@ -78,6 +79,7 @@ def funding_ok(rate, s):
 
 # ─────────── En vivo ───────────
 def close(st, sym, end, why):
+    st.setdefault("last", {})[sym] = int(time.time() * 1000)
     lineas.close_position(st, sym, end, why)
     day = int(time.time() * 1000) // DAY
     if st.get("day") != day:
@@ -157,6 +159,9 @@ def enter(st, s, found):
         if len(st["open"]) >= MAX_OPEN:
             break
         if sym in st["open"] or st["seen"].get(sym) == t:
+            continue
+        if now - st.get("last", {}).get(sym, 0) < COOLDOWN:
+            bot.log.info("%s descartada: cerrada hace poco", sym)
             continue
         try:
             rate = float(exchange._get("/openApi/swap/v2/quote/premiumIndex", {"symbol": sym})["lastFundingRate"])
@@ -255,7 +260,8 @@ def limits(trades):
         for k in today:
             streak = streak + 1 if k[2] <= 0 else 0
             stopped = stopped or streak >= MAX_LOSSES
-        if not stopped and len(active) < MAX_OPEN and all(k[3] != sym for k in active):
+        if not stopped and len(active) < MAX_OPEN and all(k[3] != sym for k in active) \
+                and all(t_in - k[1] >= COOLDOWN for k in kept if k[3] == sym):
             kept.append((t_in, t_out, r, sym))
     return kept
 
