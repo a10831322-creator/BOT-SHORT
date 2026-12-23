@@ -1,12 +1,13 @@
 """Bot de señales: escanea BingX al cierre de cada vela y avisa por Telegram. NO abre órdenes."""
-import json, logging, os, time
+import json, logging, os, queue, sys, threading, time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import requests
 import exchange
 from strategy import Cfg, TF_MS, env, btc_trend, find_signals, outcome
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+# stdout: Railway pinta en rojo, como error, todo lo que sale por stderr
+logging.basicConfig(level=logging.INFO, stream=sys.stdout, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("bot")
 TOKEN, CHAT = os.getenv("TELEGRAM_TOKEN", "").strip(), os.getenv("TELEGRAM_CHAT_ID", "").strip()
 DATA_DIR = Path(os.getenv("DATA_DIR") or os.getenv("RAILWAY_VOLUME_MOUNT_PATH") or ".")
@@ -18,10 +19,12 @@ STATE = DATA_DIR / "state.json"
 cfg = Cfg()
 
 def load():
+    s = {"open": {}, "seen": {}, "results": [], "offset": 0}
     try:
-        return json.loads(STATE.read_text())
+        s.update(json.loads(STATE.read_text()))
     except FileNotFoundError:
-        return {"open": {}, "seen": {}, "results": [], "offset": 0}
+        pass
+    return s
 
 def save(s):
     STATE.parent.mkdir(parents=True, exist_ok=True)
@@ -29,19 +32,77 @@ def save(s):
     tmp.write_text(json.dumps(s))
     tmp.replace(STATE)
 
-def telegram(method, **data):
-    try:
-        r = requests.post(f"https://api.telegram.org/bot{TOKEN}/{method}", json=data, timeout=20)
-        if not r.ok:
-            log.error("Telegram %s: %s %s", method, r.status_code, r.text[:200])
-            return None
-        return r.json()["result"]
-    except requests.RequestException as e:
-        log.error("Telegram %s: %s", method, type(e).__name__)   # sin mostrar el token
-        return None
+# ─────────── Telegram ───────────
+API = "https://api.telegram.org"
+_http = requests.Session()                 # envíos (hilo principal): reutiliza la conexión
+_pending, _retry_at = [], 0.0              # avisos que no llegaron
+_inbox, _listener = queue.Queue(), None    # mensajes recibidos por el hilo de escucha
+
+def reason(e):
+    """Motivo del fallo sin enseñar el token."""
+    text = str(e).replace(TOKEN, "***") if TOKEN else str(e)
+    return f"{type(e).__name__}: {text[:200]}"
+
+def telegram(method, tries=3, **data):
+    """`result` de la API o None. Reintenta cortes de red, 429 y errores 5xx."""
+    for attempt in range(1, tries + 1):
+        wait = attempt
+        try:
+            r = _http.post(f"{API}/bot{TOKEN}/{method}", json=data, timeout=(5, 15))
+            if r.ok:
+                return r.json()["result"]
+            err = f"{r.status_code} {r.text[:200]}"
+            if r.status_code == 429:
+                wait = min(30, r.json().get("parameters", {}).get("retry_after", 5))
+            elif r.status_code < 500:
+                break                      # token, chat o texto mal: reintentar no lo arregla
+        except (requests.RequestException, ValueError, KeyError) as e:
+            err = reason(e)
+        if attempt < tries:
+            log.info("Telegram %s: reintento %d (%s)", method, attempt, err)
+            time.sleep(wait)
+    log.error("Telegram %s: %s", method, err)
+    return None
 
 def send(text):
     return telegram("sendMessage", chat_id=CHAT, text=text)
+
+def notify(text):
+    """Avisos que no se pueden perder (cierres, parada diaria): si fallan, se reintentan."""
+    _pending.append(text)
+    del _pending[:-50]
+    flush()
+
+def flush():
+    global _retry_at
+    while _pending and time.time() >= _retry_at:
+        if send(_pending[0]) is None:
+            _retry_at = time.time() + 30
+        else:
+            _pending.pop(0)
+
+def _listen(offset):
+    """Hilo aparte con long polling: una conexión abierta en vez de una nueva cada 3 s."""
+    http, fails = requests.Session(), 0
+    while True:
+        try:
+            r = http.post(f"{API}/bot{TOKEN}/getUpdates", timeout=(5, 40),
+                          json={"offset": offset, "timeout": 25, "allowed_updates": ["message"]})
+            r.raise_for_status()
+            for u in r.json()["result"]:
+                offset = u["update_id"] + 1
+                _inbox.put(u)
+            fails = 0
+        except (requests.RequestException, ValueError, KeyError) as e:
+            fails += 1
+            status = getattr(getattr(e, "response", None), "status_code", None)
+            if status == 409 and fails % 10 == 1:
+                log.warning("Telegram 409: otro proceso usa este token (¿dos servicios o réplicas?)")
+            elif fails % 10 == 5:          # un corte suelto se recupera solo: no es noticia
+                log.warning("Telegram sin respuesta (%d intentos seguidos): %s", fails, reason(e))
+            elif fails == 1:
+                log.info("Telegram cortó la escucha, reconecto (%s)", reason(e))
+            time.sleep(min(30, 2 * fails - 1))
 
 def stats(s):
     r = [x for x in s["results"]]
@@ -54,7 +115,14 @@ def stats(s):
             f"neto {sum(r):+.2f}R | PF {pf} | abiertas {len(s['open'])}")
 
 def commands(s):
-    for u in telegram("getUpdates", offset=s["offset"], timeout=0) or []:
+    """No bloquea: atiende lo que haya recibido el hilo de escucha."""
+    global _listener
+    if _listener is None:
+        _listener = threading.Thread(target=_listen, args=(s["offset"],), daemon=True)
+        _listener.start()
+    flush()
+    while not _inbox.empty():
+        u = _inbox.get()
         s["offset"] = u["update_id"] + 1
         msg = u.get("message") or {}
         if str(msg.get("chat", {}).get("id")) != CHAT:

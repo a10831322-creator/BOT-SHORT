@@ -87,7 +87,7 @@ def close(st, sym, end, why):
     st["losses"] = st["losses"] + 1 if st["results"][-1] <= 0 else 0
     if st["losses"] == MAX_LOSSES:
         st["stop_day"] = day
-        bot.send(f"⛔ {MAX_LOSSES} pérdidas seguidas: no hay señales nuevas hasta mañana (UTC)")
+        bot.notify(f"⛔ {MAX_LOSSES} pérdidas seguidas: no hay señales nuevas hasta mañana (UTC)")
     bot.save(st)
 
 def settle(st):
@@ -95,8 +95,8 @@ def settle(st):
         try:
             need = min(1000, int((time.time() * 1000 - p["t"]) // STEP) + 2)
             after = [k for k in exchange.klines(sym, TF, need) if k[0] >= p["t"]]
-        except RuntimeError as e:
-            bot.log.warning(e)
+        except Exception as e:      # un par que falle no puede parar la vigilancia de los demás
+            bot.log.warning("%s: %s", sym, e)
             continue
         s = p["side"]
         res = lineas.resolve(p["entry"] * s, p["sl"] * s, p["tp"] * s, lineas.mirror(after, s))
@@ -187,7 +187,12 @@ def enter(st, s, found):
 def watch(st, s):
     if not st["open"]:
         return
-    prices, now = exchange.prices(), time.time() * 1000
+    try:
+        prices = exchange.prices()
+    except Exception as e:
+        bot.log.warning("Sin precios en vivo: %s", e)
+        return
+    now = time.time() * 1000
     for sym, p in list(st["open"].items()):
         x = prices.get(sym)
         if x is None:

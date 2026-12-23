@@ -144,7 +144,7 @@ def close_position(st, sym, end, why):
     st["results"] = (st["results"] + [r])[-1000:]
     bot.save(st)
     side = "LONG" if s == 1 else "SHORT"
-    bot.send(f"{'✅' if r > 0 else '❌'} {side} {sym} cerrada por {why}: {r:+.2f}R\n{bot.stats(st)}")
+    bot.notify(f"{'✅' if r > 0 else '❌'} {side} {sym} cerrada por {why}: {r:+.2f}R\n{bot.stats(st)}")
 
 def settle(st):
     """Revisa las velas cerradas de las posiciones abiertas: recupera mechas y caídas del bot."""
